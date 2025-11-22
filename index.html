@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Slay the Spire - Fixed Block Logic</title>
+    <script
+      crossorigin
+      src="https://unpkg.com/react@18/umd/react.development.js"
+    ></script>
+    <script
+      crossorigin
+      src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"
+    ></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            colors: { paper: "#E3DAC9", ink: "#2c241b", "card-bg": "#1e293b" },
+            fontFamily: {
+              serif: ["Georgia", "serif"],
+              mono: ["Courier New", "monospace"],
+            },
+            animation: {
+              shake: "shake 0.5s cubic-bezier(.36,.07,.19,.97) both",
+              "block-hit": "blockHit 0.3s ease-out",
+              "pulse-slow": "pulse 3s infinite",
+            },
+            keyframes: {
+              shake: {
+                "10%, 90%": { transform: "translate3d(-1px, 0, 0)" },
+                "20%, 80%": { transform: "translate3d(2px, 0, 0)" },
+                "30%, 50%, 70%": { transform: "translate3d(-4px, 0, 0)" },
+                "40%, 60%": { transform: "translate3d(4px, 0, 0)" },
+              },
+              blockHit: {
+                "0%": { transform: "scale(1)", borderColor: "blue" },
+                "50%": { transform: "scale(1.5)", borderColor: "cyan" },
+                "100%": { transform: "scale(1)", borderColor: "blue" },
+              },
+            },
+          },
+        },
+      };
+    </script>
+    <style>
+      .parchment-texture {
+        background-color: #e3dac9;
+        background-image: url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M11 18c3.866 0 7-3.134 7-7s-3.134-7-7-7-7 3.134-7 7 3.134 7 7 7zm48 25c3.866 0 7-3.134 7-7s-3.134-7-7-7-7 3.134-7 7 3.134 7 7 7z' fill='%23d6cbb6' fill-opacity='0.4' fill-rule='evenodd'/%3E%3C/svg%3E");
+      }
+      .custom-scroll {
+        overflow-y: auto;
+      }
+      .custom-scroll::-webkit-scrollbar {
+        width: 8px;
+      }
+      .custom-scroll::-webkit-scrollbar-track {
+        background: #d6cbb6;
+      }
+      .custom-scroll::-webkit-scrollbar-thumb {
+        background: #5c4033;
+        border-radius: 4px;
+        border: 1px solid #d6cbb6;
+      }
+      .node-visited {
+        filter: grayscale(100%) opacity(0.5);
+      }
+    </style>
+  </head>
+  <body
+    class="bg-[#2c241b] h-screen overflow-hidden font-sans select-none text-slate-800"
+  >
+    <div id="root" class="h-full w-full"></div>
+
+    <script type="text/babel">
+      const { useState, useEffect, useRef } = React;
+
+      // --- DATOS GLOBALES ---
+      const NODES = {
+        enemy: { icon: "⚔️", label: "Enemigo", color: "border-slate-600" },
+        elite: { icon: "👹", label: "Élite", color: "border-red-800" },
+        rest: { icon: "🔥", label: "Hoguera", color: "border-orange-600" },
+        shop: { icon: "💰", label: "Tienda", color: "border-yellow-600" },
+        event: { icon: "❔", label: "Evento", color: "border-purple-600" },
+        boss: {
+          icon: "👑",
+          label: "JEFE",
+          color: "border-yellow-500 bg-red-900 text-yellow-300",
+        },
+      };
+
+      const EVENTS_DB = [
+        {
+          id: "cleric",
+          title: "El Clérigo",
+          img: "🧙‍♂️",
+          desc: "Te encuentras con un clérigo extraño.",
+          options: [
+            {
+              text: "Curar (+20 HP) - 35 Oro",
+              cost: 35,
+              effect: (p) => ({
+                ...p,
+                gold: p.gold - 35,
+                hp: Math.min(p.hp + 20, p.maxHp),
+              }),
+              reqGold: 35,
+            },
+            { text: "Irse", cost: 0, effect: (p) => p },
+          ],
+        },
+        {
+          id: "scrap",
+          title: "Chatarra",
+          img: "🦠",
+          desc: "Buscas en la basura.",
+          options: [
+            {
+              text: "Buscar (+50 Oro, -5 HP)",
+              cost: 0,
+              effect: (p) => ({ ...p, hp: p.hp - 5, gold: p.gold + 50 }),
+            },
+            { text: "Ignorar", cost: 0, effect: (p) => p },
+          ],
+        },
+      ];
+
+      const CARDS_DB = [
+        {
+          id: 1,
+          name: "Golpe",
+          cost: 1,
+          dmg: 6,
+          block: 0,
+          type: "attack",
+          icon: "🗡️",
+        },
+        {
+          id: 2,
+          name: "Defensa",
+          cost: 1,
+          dmg: 0,
+          block: 5,
+          type: "skill",
+          icon: "🛡️",
+        },
+        {
+          id: 3,
+          name: "Corte",
+          cost: 2,
+          dmg: 10,
+          block: 0,
+          type: "attack",
+          icon: "🪓",
+        },
+        {
+          id: 4,
+          name: "Escudo de Hierro",
+          cost: 2,
+          dmg: 0,
+          block: 12,
+          type: "skill",
+          icon: "🏰",
+        },
+      ];
+
+      // --- GENERADOR DE MAPA ---
+      const generateLevel = () => {
+        const rows = 15;
+        const cols = 7;
+        const centerCol = 3;
+        let map = Array(rows)
+          .fill(null)
+          .map((_, y) => Array(cols).fill(null));
+        map[rows - 1][centerCol] = {
+          id: "boss-node",
+          x: centerCol,
+          y: rows - 1,
+          type: "boss",
+          children: [],
+        };
+        [1, 3, 5].forEach(
+          (x) =>
+            (map[0][x] = { id: `0-${x}`, x, y: 0, type: "enemy", children: [] })
+        );
+
+        for (let y = 0; y < rows - 1; y++) {
+          for (let x = 0; x < cols; x++) {
+            if (!map[y][x]) continue;
+            if (y === rows - 2) {
+              map[y][x].children.push(centerCol);
+              continue;
+            }
+            let targets = [x];
+            if (x > 0) targets.push(x - 1);
+            if (x < cols - 1) targets.push(x + 1);
+            targets = targets
+              .sort(() => Math.random() - 0.5)
+              .slice(0, Math.random() > 0.6 ? 2 : 1);
+            targets.forEach((tx) => {
+              if (!map[y + 1][tx]) {
+                let type = "enemy";
+                const r = Math.random();
+                if (r > 0.82) type = "rest";
+                else if (r > 0.68) type = "shop";
+                else if (r > 0.45) type = "event";
+                else if (r > 0.35) type = "elite";
+                if (y === 0) type = "enemy";
+                if (y === 7) type = "rest";
+                if (y === rows - 3) type = "rest";
+                map[y + 1][tx] = {
+                  id: `${y + 1}-${tx}`,
+                  x: tx,
+                  y: y + 1,
+                  type,
+                  children: [],
+                };
+              }
+              if (!map[y][x].children.includes(tx)) map[y][x].children.push(tx);
+            });
+          }
+        }
+        return map;
+      };
+
+      // --- MAP VIEW ---
+      const MapView = ({ mapData, currentNode, onNodeSelect }) => {
+        const scrollRef = useRef(null);
+        useEffect(() => {
+          if (scrollRef.current) {
+            const targetY = currentNode ? currentNode.y * 100 : 0;
+            scrollRef.current.scrollTop =
+              scrollRef.current.scrollHeight - targetY - 500;
+          }
+        }, []);
+        return (
+          <div
+            ref={scrollRef}
+            className="h-full overflow-y-auto custom-scroll parchment-texture relative"
+          >
+            <div
+              className="relative w-full max-w-2xl mx-auto"
+              style={{ height: "1600px" }}
+            >
+              <svg className="absolute inset-0 w-full h-full pointer-events-none">
+                {mapData.map((row) =>
+                  row.map(
+                    (node) =>
+                      node &&
+                      node.children.map((cx) => {
+                        const y1 = 1550 - node.y * 100;
+                        const y2 = 1550 - (node.y + 1) * 100;
+                        const x1 = (node.x / 6) * 100 + "%";
+                        const x2 = (cx / 6) * 100 + "%";
+                        const isPast = currentNode && node.y < currentNode.y;
+                        return (
+                          <line
+                            key={`line-${node.id}-${cx}`}
+                            x1={x1}
+                            y1={y1}
+                            x2={x2}
+                            y2={y2}
+                            stroke={isPast ? "#5c4033" : "#8b7355"}
+                            strokeWidth={isPast ? "3" : "4"}
+                            strokeDasharray={isPast ? "5,5" : "10,5"}
+                            opacity={isPast ? 0.3 : 0.8}
+                          />
+                        );
+                      })
+                  )
+                )}
+              </svg>
+              {mapData.map((row) =>
+                row.map((node) => {
+                  if (!node) return null;
+                  const isCurrent = currentNode && currentNode.id === node.id;
+                  const isReachable =
+                    (!currentNode && node.y === 0) ||
+                    (currentNode &&
+                      node.y === currentNode.y + 1 &&
+                      currentNode.children.includes(node.x));
+                  const isPast = currentNode && node.y < currentNode.y;
+                  const isBoss = node.type === "boss";
+                  return (
+                    <div
+                      key={node.id}
+                      onClick={() => (isReachable ? onNodeSelect(node) : null)}
+                      className={`absolute transform -translate-x-1/2 -translate-y-1/2 flex items-center justify-center rounded-full border-2 bg-[#fdfbf7] shadow-md transition-all duration-300 ${
+                        isBoss
+                          ? "w-24 h-24 text-5xl z-30"
+                          : "w-12 h-12 text-2xl z-10"
+                      } ${NODES[node.type].color} ${
+                        isCurrent ? "ring-4 ring-red-500 scale-125 z-40" : ""
+                      } ${
+                        isReachable
+                          ? "cursor-pointer hover:scale-125 animate-pulse z-20 border-blue-500"
+                          : ""
+                      } ${isPast ? "node-visited z-0" : ""} ${
+                        !isReachable && !isPast && !isCurrent
+                          ? "opacity-40 grayscale"
+                          : ""
+                      }`}
+                      style={{
+                        left: `${(node.x / 6) * 100}%`,
+                        top: `${1550 - node.y * 100}px`,
+                      }}
+                    >
+                      {isBoss ? "🐲" : NODES[node.type].icon}
+                    </div>
+                  );
+                })
+              )}
+              <div className="absolute top-10 left-1/2 transform -translate-x-1/2 text-center text-ink opacity-60">
+                <span className="font-serif font-bold text-lg uppercase tracking-widest">
+                  La Cima
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // --- BATTLE VIEW (LÓGICA CORREGIDA DE BLOQUEO) ---
+      const BattleView = ({ player, updatePlayer, enemyType, onWin }) => {
+        const [enemyHp, setEnemyHp] = useState(
+          enemyType === "boss" ? 200 : enemyType === "elite" ? 80 : 30
+        );
+        const [maxEnemyHp] = useState(enemyHp);
+        const [energy, setEnergy] = useState(3);
+        const [hand, setHand] = useState([
+          CARDS_DB[0],
+          CARDS_DB[0],
+          CARDS_DB[1],
+          CARDS_DB[1],
+          CARDS_DB[2],
+        ]);
+
+        // --- NUEVO ESTADO: BLOQUEO (SHIELD) ---
+        const [block, setBlock] = useState(0);
+
+        const [log, setLog] = useState("¡Encuentro hostil!");
+        const [isEnemyTurn, setIsEnemyTurn] = useState(false);
+        const [shake, setShake] = useState(false);
+        const [blockHitEffect, setBlockHitEffect] = useState(false);
+
+        const playCard = (card, index) => {
+          if (isEnemyTurn) return;
+          if (energy < card.cost) {
+            setLog("¡Falta Energía!");
+            return;
+          }
+
+          setEnergy((e) => e - card.cost);
+
+          // ATAQUE
+          if (card.dmg) {
+            setEnemyHp((h) => Math.max(0, h - card.dmg));
+            setLog(`Golpeas por ${card.dmg} daño.`);
+          }
+
+          // DEFENSA (AQUÍ SUMAMOS EL BLOQUEO)
+          if (card.block) {
+            setBlock((prev) => prev + card.block);
+            setLog(`Escudo aumentado en +${card.block}.`);
+          }
+
+          setHand((h) => h.filter((_, i) => i !== index));
+        };
+
+        const endTurn = () => {
+          if (isEnemyTurn) return;
+          setIsEnemyTurn(true);
+          setLog("Turno del enemigo...");
+          setEnergy(0);
+
+          setTimeout(() => {
+            // 1. CALCULAR DAÑO DEL ENEMIGO
+            let rawDamage =
+              enemyType === "boss" ? 15 : enemyType === "elite" ? 10 : 6;
+            let actualDamage = 0;
+
+            // 2. APLICAR LÓGICA DE BLOQUEO
+            if (block >= rawDamage) {
+              // Bloqueo total
+              actualDamage = 0;
+              setLog(`¡Bloqueaste todo el daño! (${rawDamage})`);
+              setBlockHitEffect(true);
+              setTimeout(() => setBlockHitEffect(false), 300);
+            } else {
+              // Daño parcial
+              actualDamage = rawDamage - block;
+              setLog(
+                `¡Te golpean por ${actualDamage} de daño! (Bloqueaste ${block})`
+              );
+              if (block > 0) {
+                setBlockHitEffect(true);
+                setTimeout(() => setBlockHitEffect(false), 300);
+              }
+            }
+
+            // 3. APLICAR DAÑO A HP (SI QUEDA ALGO)
+            if (actualDamage > 0) {
+              updatePlayer("hp", -actualDamage);
+              setShake(true);
+              setTimeout(() => setShake(false), 500);
+            }
+
+            // 4. RESETEAR TURNO
+            setTimeout(() => {
+              setBlock(0); // IMPORTANTE: El escudo se pierde al inicio de tu turno
+              setEnergy(3);
+              setHand([
+                CARDS_DB[0],
+                CARDS_DB[0],
+                CARDS_DB[1],
+                CARDS_DB[1],
+                CARDS_DB[2],
+              ]);
+              setIsEnemyTurn(false);
+              setLog("Tu turno. Escudo reiniciado.");
+            }, 1200);
+          }, 1000);
+        };
+
+        useEffect(() => {
+          if (enemyHp <= 0) {
+            setLog("¡VICTORIA!");
+            setTimeout(() => onWin(enemyType === "boss" ? 100 : 25), 1000);
+          }
+        }, [enemyHp]);
+
+        return (
+          <div
+            className={`h-full bg-void flex flex-col items-center justify-between p-4 relative ${
+              shake ? "animate-shake" : ""
+            }`}
+          >
+            <div className="absolute inset-0 bg-[#1a1a1a] z-0"></div>
+
+            {/* Enemigo */}
+            <div className="z-10 mt-12 text-center relative">
+              <div className="text-6xl mb-4 animate-bounce relative">
+                {enemyType === "boss"
+                  ? "🐲"
+                  : enemyType === "elite"
+                  ? "👹"
+                  : "👾"}
+                <div className="absolute -right-10 top-0 text-xl text-red-500 font-bold bg-black/50 rounded p-1">
+                  ⚔️{" "}
+                  {enemyType === "boss" ? 15 : enemyType === "elite" ? 10 : 6}
+                </div>
+              </div>
+              <div className="w-64 h-6 bg-gray-800 rounded-full border-2 border-gray-600 overflow-hidden relative mx-auto">
+                <div
+                  className="h-full bg-red-600 transition-all duration-300"
+                  style={{ width: `${(enemyHp / maxEnemyHp) * 100}%` }}
+                ></div>
+                <span className="absolute inset-0 flex items-center justify-center text-white text-xs font-bold">
+                  {enemyHp}/{maxEnemyHp}
+                </span>
+              </div>
+            </div>
+
+            <div className="z-10 bg-black/60 px-6 py-2 rounded-full border border-slate-600 text-yellow-100 font-serif text-lg">
+              {log}
+            </div>
+
+            {/* HUD JUGADOR */}
+            <div className="z-10 w-full max-w-4xl mb-4">
+              <div className="flex justify-between items-end mb-4 px-4 md:px-10">
+                <div className="text-center">
+                  <div className="text-5xl mb-2">🧙‍♂️</div>
+                  <div className="flex gap-4">
+                    <div
+                      className={`text-xl font-bold ${
+                        player.hp < 30
+                          ? "text-red-500 animate-pulse"
+                          : "text-green-400"
+                      }`}
+                    >
+                      HP {player.hp}/{player.maxHp}
+                    </div>
+                    {/* ICONO DE ESCUDO VISIBLE */}
+                    {block > 0 && (
+                      <div
+                        className={`text-xl font-bold text-blue-400 border border-blue-500 rounded px-2 bg-blue-900/50 ${
+                          blockHitEffect ? "animate-block-hit" : ""
+                        }`}
+                      >
+                        🛡️ {block}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  onClick={endTurn}
+                  disabled={isEnemyTurn}
+                  className={`px-8 py-3 rounded font-bold shadow-lg border-b-4 uppercase tracking-widest transition-all ${
+                    isEnemyTurn
+                      ? "bg-gray-600 border-gray-800 text-gray-400 cursor-not-allowed"
+                      : "bg-amber-600 border-amber-800 hover:bg-amber-500 text-white active:translate-y-1 active:border-b-0"
+                  }`}
+                >
+                  {isEnemyTurn ? "Turno Enemigo" : "Fin Turno"}
+                </button>
+                <div className="bg-blue-600 w-16 h-16 rounded-full flex items-center justify-center text-2xl font-bold border-4 border-blue-300 shadow-lg text-white">
+                  {energy}/3
+                </div>
+              </div>
+
+              {/* Cartas */}
+              <div className="flex justify-center gap-2 h-48 items-end overflow-visible pb-2 px-2">
+                {hand.map((card, i) => (
+                  <div
+                    key={i}
+                    onClick={() => playCard(card, i)}
+                    className={`w-32 h-44 bg-card-bg rounded-xl border-2 shadow-2xl flex flex-col items-center p-2 relative transition-all duration-200 select-none ${
+                      isEnemyTurn || energy < card.cost
+                        ? "opacity-50 grayscale cursor-not-allowed border-gray-600"
+                        : "cursor-pointer hover:-translate-y-6 hover:scale-110 z-0 hover:z-50 border-yellow-500"
+                    }`}
+                  >
+                    <div className="absolute -top-3 -left-3 w-8 h-8 bg-blue-600 rounded-full flex items-center justify-center font-bold text-white border border-white shadow">
+                      {card.cost}
+                    </div>
+                    <div className="text-xs font-bold text-yellow-100 uppercase mt-1">
+                      {card.name}
+                    </div>
+                    <div className="w-full h-20 bg-slate-900 my-2 rounded flex items-center justify-center text-4xl shadow-inner border border-slate-700">
+                      {card.icon}
+                    </div>
+                    <div className="text-[10px] text-center text-slate-300 leading-tight">
+                      {card.dmg
+                        ? `Haz ${card.dmg} daño.`
+                        : `Gana ${card.block} bloqueo.`}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const EventView = ({ player, updatePlayer, onLeave }) => {
+        const [eventData] = useState(
+          () => EVENTS_DB[Math.floor(Math.random() * EVENTS_DB.length)]
+        );
+        const handleOption = (opt) => {
+          if (player.gold < (opt.reqGold || 0)) {
+            alert("No tienes suficiente oro.");
+            return;
+          }
+          const ns = opt.effect(player);
+          updatePlayer("gold", ns.gold - player.gold);
+          updatePlayer("hp", ns.hp - player.hp);
+          onLeave();
+        };
+        return (
+          <div className="h-full bg-[#1a1a1a] flex items-center justify-center p-4">
+            <div className="w-full max-w-4xl bg-paper border-4 border-[#5c4033] shadow-2xl rounded p-6 flex flex-col md:flex-row gap-6 relative">
+              <div className="w-full md:w-1/3 bg-black border-2 border-ink h-64 flex items-center justify-center rounded">
+                <span className="text-9xl animate-pulse-slow">
+                  {eventData.img}
+                </span>
+              </div>
+              <div className="w-full md:w-2/3 flex flex-col">
+                <h2 className="text-3xl font-serif font-bold text-ink mb-4 border-b border-ink/30 pb-2">
+                  {eventData.title}
+                </h2>
+                <p className="text-lg text-ink/80 font-serif leading-relaxed italic mb-8 flex-grow">
+                  "{eventData.desc}"
+                </p>
+                <div className="space-y-3">
+                  {eventData.options.map((opt, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => handleOption(opt)}
+                      className="w-full text-left px-6 py-4 rounded border-2 font-bold text-lg transition-all flex justify-between bg-[#2c241b] text-[#E3DAC9] border-[#5c4033] hover:bg-[#3d3326] hover:translate-x-2"
+                    >
+                      <span>{opt.text}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const App = () => {
+        const [view, setView] = useState("map");
+        const [mapData, setMapData] = useState([]);
+        const [currentNode, setCurrentNode] = useState(null);
+        const [player, setPlayer] = useState({ hp: 80, maxHp: 80, gold: 99 });
+        useEffect(() => {
+          setMapData(generateLevel());
+        }, []);
+        const updatePlayer = (field, value) => {
+          setPlayer((prev) => {
+            const newVal = prev[field] + value;
+            if (field === "hp") {
+              if (newVal <= 0) {
+                alert("Has muerto...");
+                window.location.reload();
+                return prev;
+              }
+              return { ...prev, hp: Math.min(newVal, prev.maxHp) };
+            }
+            return { ...prev, [field]: newVal };
+          });
+        };
+        const handleNodeSelect = (node) => {
+          setCurrentNode(node);
+          if (["enemy", "elite", "boss"].includes(node.type)) setView("battle");
+          else if (node.type === "event") setView("event");
+          else if (node.type === "rest") {
+            updatePlayer("hp", Math.floor(player.maxHp * 0.3));
+            alert("Hoguera: +30% HP");
+            setView("map");
+          } else if (node.type === "shop") {
+            if (player.gold >= 50) {
+              updatePlayer("gold", -50);
+              updatePlayer("hp", 10);
+              alert("Tienda: +10 HP (50g)");
+            } else alert("Tienda: No tienes oro.");
+            setView("map");
+          }
+        };
+        return (
+          <div className="h-full w-full flex flex-col relative">
+            <div className="h-14 bg-[#1a1410] flex items-center justify-between px-6 border-b-4 border-[#5c4033] z-50 shadow-xl">
+              <div className="flex items-center gap-2">
+                <span className="text-2xl">🐲</span>
+                <span className="font-serif font-bold text-[#d6cbb6] tracking-widest hidden md:inline">
+                  SLAY THE CLONE
+                </span>
+              </div>
+              <div className="flex gap-6 font-mono text-lg font-bold">
+                <span className="text-red-500 bg-black/30 px-3 py-1 rounded">
+                  ❤️ {player.hp}/{player.maxHp}
+                </span>
+                <span className="text-yellow-400 bg-black/30 px-3 py-1 rounded">
+                  💰 {player.gold}
+                </span>
+                <span className="text-blue-300 bg-black/30 px-3 py-1 rounded">
+                  Piso {currentNode ? currentNode.y + 1 : 0}
+                </span>
+              </div>
+            </div>
+            <div className="flex-1 overflow-hidden relative bg-[#2c241b]">
+              {view === "map" && (
+                <MapView
+                  mapData={mapData}
+                  currentNode={currentNode}
+                  onNodeSelect={handleNodeSelect}
+                />
+              )}
+              {view === "battle" && (
+                <BattleView
+                  player={player}
+                  updatePlayer={updatePlayer}
+                  enemyType={currentNode.type}
+                  onWin={(g) => {
+                    updatePlayer("gold", g);
+                    setView("map");
+                  }}
+                />
+              )}
+              {view === "event" && (
+                <EventView
+                  player={player}
+                  updatePlayer={updatePlayer}
+                  onLeave={() => setView("map")}
+                />
+              )}
+            </div>
+          </div>
+        );
+      };
+      const root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(<App />);
+    </script>
+  </body>
+</html>
